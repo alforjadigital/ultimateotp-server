@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 UltimateOTP contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# UltimateOTP server. The settings go in a `.env` file next to this one (see .env.example) and the
+# passwords in ./secrets (see README.md). Migrations run first (`migrate`), then the api.
+# Exactly ONE api process: the live sync keeps its state in memory, so never scale this service.
+
+x-hardening: &hardening
+  image: ghcr.io/alforjadigital/ultimateotp-server:${UOTP_VERSION:?set UOTP_VERSION}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+  pids_limit: 128
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  migrate:
+    <<: *hardening
+    command: ["migrate"]
+    restart: "no"
+    volumes: [data:/data]
+
+  api:
+    <<: *hardening
+    command: ["api"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      UOTP_LOG_LEVEL: ${UOTP_LOG_LEVEL:-INFO}
+      # Empty: no proxy is trusted; a request carrying forwarding headers never counts as LAN.
+      UOTP_TRUSTED_PROXIES: ${UOTP_TRUSTED_PROXIES:-}
+      # Password login (email code + SRP) from anywhere, like Ente ...
+      UOTP_ENROLLMENT_SCOPE: ${UOTP_ENROLLMENT_SCOPE:-anywhere}
+      # ... while enrollment tokens and pairing stay on the LAN. Narrow the LAN to your own
+      # ranges; never a Docker range.
+      UOTP_PAIRING_SCOPE: ${UOTP_PAIRING_SCOPE:-lan}
+      # Accounts come from the CLI.
+      UOTP_SIGNUP: ${UOTP_SIGNUP:-disabled}
+      # Emailed login codes and notices through Resend. The API key is the
+      # Docker secret below, never an environment variable.
+      UOTP_EMAIL_VERIFICATION: ${UOTP_EMAIL_VERIFICATION:-enabled}
+      UOTP_SMTP_HOST: ${UOTP_SMTP_HOST:-smtp.resend.com}
+      UOTP_SMTP_PORT: ${UOTP_SMTP_PORT:-587}
+      UOTP_SMTP_USER: ${UOTP_SMTP_USER:-resend}
+      UOTP_SMTP_FROM: ${UOTP_SMTP_FROM:-}
+      # ntfy notifications; empty: logged only.
+      UOTP_NTFY_URL: ${UOTP_NTFY_URL:-}
+      UOTP_LAN_NETWORKS: ${UOTP_LAN_NETWORKS:-127.0.0.0/8,::1/128,192.168.0.0/16,fd00::/8}
+      UOTP_DENIED_NETWORKS: ${UOTP_DENIED_NETWORKS:-}
+      # Who may scrape /metrics (never routed by the proxy).
+      UOTP_METRICS_NETWORKS: ${UOTP_METRICS_NETWORKS:-127.0.0.0/8,::1/128}
+      # Temporary blocking of clients that keep failing.
+      UOTP_BLOCK_ENABLED: ${UOTP_BLOCK_ENABLED:-true}
+      UOTP_BLOCK_THRESHOLD: ${UOTP_BLOCK_THRESHOLD:-20}
+      UOTP_BLOCK_DURATIONS_S: ${UOTP_BLOCK_DURATIONS_S:-900,3600,86400}
+      # Vault history and trash for the app; 0 turns it off.
+      UOTP_HISTORY_RETENTION_DAYS: ${UOTP_HISTORY_RETENTION_DAYS:-30}
+      # Open connections, live-sync streams included (3 per device at most).
+      UOTP_LIMIT_CONCURRENCY: ${UOTP_LIMIT_CONCURRENCY:-256}
+    # Small: tens of MiB idle; request bodies are capped at 4 MiB (UOTP_MAX_BODY_BYTES).
+    mem_limit: 256m
+    cpus: 1.0
+    ulimits:
+      nofile: {soft: 4096, hard: 4096}
+    ports: ["${UOTP_BIND:-127.0.0.1:8047}:8047"]
+    volumes: [data:/data]
+    secrets:
+      # pydantic-settings reads /run/secrets/<env name>, prefix included.
+      - source: resend_api_key
+        target: uotp_smtp_password
+      # Optional ntfy access token: uncomment with the secret at the bottom.
+      # - source: ntfy_token
+      #   target: uotp_ntfy_token
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8047/readyz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+secrets:
+  resend_api_key:
+    file: ./secrets/resend_api_key
+  # ntfy_token:
+  #   file: ./secrets/ntfy_token
+
+volumes:
+  data:
