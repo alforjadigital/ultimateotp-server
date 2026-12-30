@@ -3,7 +3,8 @@
 Sync server for the UltimateOTP app, ready to run with Docker Compose. It only stores encrypted data:
 your codes are encrypted on the phone, and the server cannot read them.
 
-This repository holds the installation files. Problems and questions are welcome in its issues.
+This repository holds the installation files and the source of the server, which arrives with each version
+of the app. Problems and questions are welcome in its issues.
 
 **Early development, not audited.** Keep your own export of the codes. The app also works without a server.
 
@@ -47,6 +48,17 @@ docker compose pull && docker compose up -d
 
 If you used `ghcr.io/qtekfun/ultimateotp-server` before, only the image name changes. Keep the same
 folder and `.env`, so that Docker uses the same `data` volume.
+
+## Check or build the image yourself
+
+GitHub builds the image here ([image.yml](.github/workflows/image.yml)) and signs which commit it came from:
+
+```sh
+gh attestation verify oci://ghcr.io/alforjadigital/ultimateotp-server:X.Y.Z --repo alforjadigital/ultimateotp-server
+docker build -f server/Dockerfile -t ultimateotp-server .   # your own build
+```
+
+The check works from version 0.9.0 on.
 
 ## License
 
