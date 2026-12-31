@@ -1,0 +1,5 @@
+Subject: UltimateOTP: se han descargado tus datos de recuperación
+
+Un dispositivo nuevo ha descargado la clave de la caja fuerte, cerrada con tus 24 palabras de recuperación, usando un token de alta.
+
+Si no has sido tú, revoca los dispositivos que no reconozcas. Sin tus 24 palabras nadie puede abrirla.
