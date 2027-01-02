@@ -4,7 +4,8 @@
 # The server image. The source arrives here with each version of UltimateOTP, with its tag:
 # - Tag vX.Y.Z: scans the server and its image, publishes the image for amd64 and arm64 with its proof of
 #   origin, and then points .env.example to it. If a scan fails, no image comes out.
-# - Pull requests, every week and by hand: only the scans. A vulnerability can be published without a change here.
+# - Pull requests, every week and by hand: only the scans, unless a version is given.
+#   A vulnerability can be published without a change here.
 name: Image
 
 on:
@@ -14,6 +15,10 @@ on:
   schedule:
     - cron: "41 5 * * 2"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Publish again this version, already tagged (X.Y.Z). Empty: only the scans"
+        default: ""
 
 permissions:
   contents: read
@@ -24,6 +29,8 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/alforjadigital/ultimateotp-server
+  # The version to publish; empty when there is only a scan.
+  TAG: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
   scan:
@@ -32,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
 
       - name: ZAP against the API
@@ -47,15 +55,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Its own step: what it installs is in the PATH from the next one on.
+      - name: Scanners
+        if: ${{ !cancelled() }}
+        run: tools/ci/install-tools.sh grype trivy
+
       - name: Known vulnerabilities in the image
         if: ${{ !cancelled() }}
-        run: |
-          sudo tools/ci/install-tools.sh grype trivy
-          tools/security/scan-image.sh ultimateotp-server:zap
+        run: tools/security/scan-image.sh ultimateotp-server:zap
 
   publish:
     needs: scan
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || inputs.version
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -67,11 +78,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
 
       - name: Version
         id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
@@ -97,7 +111,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.revision }}
             org.opencontainers.image.licenses=GPL-3.0-or-later
           provenance: true
           sbom: true
@@ -125,7 +139,7 @@ jobs:
 
       - name: Point .env.example to the new version
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${TAG#v}
           sed -i "s/^UOTP_VERSION=.*/UOTP_VERSION=$version/" .env.example
           grep -qx "UOTP_VERSION=$version" .env.example
           git diff --quiet && exit 0
